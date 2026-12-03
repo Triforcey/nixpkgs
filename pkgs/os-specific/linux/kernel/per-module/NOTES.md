@@ -1,6 +1,6 @@
 # Per-module kernel packager — spike notes
 
-Branch: `per-module-kernel-packager` (off upstream/master `60e4bb641c9d`), commit-local only, not pushed, not PR'd.
+Branch: `per-module-kernel-packager` (originally off upstream/master `60e4bb641c9d`; rebased 2026-12-03 onto upstream/master `abafb29e5f24` — all 71 commits reapplied clean, zero conflicts), commit-local only, not pushed, not PR'd.
 
 ## Goal
 
@@ -577,15 +577,27 @@ shebang works).
 ```nix
 let
   pkgs = import <nixpkgs> { };          # this branch
+  lp = pkgs.linuxPackages;
+  # NOTE: every defaulted arg below gets auto-filled by callPackage from
+  # top-level pkgs when not passed explicitly. In particular `kernelPatches ? [ ]`
+  # would silently pick up `pkgs.kernelPatches` — since the 2025 restructure that
+  # is the `kernel/patches.nix` ATTRSET wrapped by makeOverridable (keys:
+  # ath_regd_optional, bridge_stp_helper, libbpf_C23_compat, request_key_helper,
+  # override, overrideDerivation), and `map normPatch` over it dies with
+  # "expected a list but found a set". Pass kernelPatches/basePatches explicitly,
+  # exactly like the knotted-os glue does.
   pm = pkgs.callPackage ./pkgs/os-specific/linux/kernel/per-module {
-    kernel = pkgs.linux;                # any kernel package
-    kernelModuleMakeFlags = pkgs.linuxPackages.kernelModuleMakeFlags;
+    kernel = lp.kernel;                 # any kernel package
+    kernelModuleMakeFlags = lp.kernelModuleMakeFlags;
+    kernelPackages = lp;                # stock set (patch localization v2)
+    kernelPatches = [ ];                # host patches — NOT pkgs.kernelPatches
+    basePatches = lp.kernel.kernelPatches or [ ];  # the kernel's own patches
   };
 in
 {
   core = pm.core;
-  module_8250 = pm.modules."8250";
-  module_8250_dropin = pm.completeModule "8250";  # .ko + .ko.cer tier
+  module_9pnet = pm.modules."9pnet";
+  module_9p_dropin = pm.completeModule "9p";      # .ko + .ko.cer tier
   kernel_with_modules = pm.aggregate;             # modules tree + merged certs
   image = pm.image;                               # insert-sys-cert image
 }
@@ -706,3 +718,43 @@ failure-state -> E0463; fresh zerocopy rebuild in unit context ->
 RC=0; subsequent kernel.o errors tracked exactly the remaining mixed
 era boundaries (ffi/bindings after a compiler_builtins restore), as
 the model predicts.
+
+## Rebase onto nixpkgs master (2026-12-03) and re-verification
+
+Rebased all 71 commits onto upstream/master `abafb29e5f24` (2026-12-03).
+Zero conflicts: the only upstream-overlapped file, `rebuild-image.nix`,
+had no upstream drift since the original base; everything else is new
+files under `per-module/`. Post-rebase ground truth for this record:
+
+- `pkgs.linux` on this base is **6.18.66** (x86_64, nixos default config).
+- callPackage trap discovered during re-verification (now fixed in the
+  usage block above): a bare `callPackage ./per-module { kernel = ...; }`
+  auto-fills `kernelPatches` from top-level `pkgs.kernelPatches`, which is
+  the `kernel/patches.nix` attrset wrapped by makeOverridable — `map` over
+  it fails with "expected a list but found a set". The knotted-os glue
+  always passed everything explicitly, which is why this never fired there.
+- `nix-instantiate --parse` green for `default.nix`, `mapper.nix`,
+  `complete-module.nix`, `rebuild-image.nix`.
+- Map drv `linux-module-map-6.18.66`
+  (`l6a0m9ngs1jfqbn6n6af4701mfxz5pli`): 7555 units, 261 builtins,
+  7294 =m module units, 262 copyTree, 773 warnings; `pm.modules` fixpoint
+  exposes 7523 entries (name-level dedup collapses duplicate
+  registrations).
+- Full eval surface instantiates: core
+  `z3z8qdblf988y6vbshwabxqqfggmy0q9-linux-6.18.66.drv`, aggregate
+  `dcqr86km19f451api6pnvmpqj0y2rj10-linux-6.18.66.drv`, image
+  `g3g0p0k8gkja4zh3qcv9cjxw4pzxrk8n-linux-image-6.18.66.drv`.
+- Built locally (no nixbuild — remote slots were saturated by an unrelated
+  build-all): the full 9p chain — core (dev
+  `z4s1wr8w6y2fn2i6f5f40fw2nixfkyh4-linux-6.18.66-dev` with
+  `module.lds`, source `5nr0k4p81bvs5ilpjff0mcqy02l8zfld`),
+  builtin@ dep units, compile-only `netfs`/`9pnet`/`9p`, and the tier
+  `completeModule "9p"` = `91n8gcjsr7008935nb3d1j21g3rfpc2l` with drop-in
+  `updates/9p.ko.xz` + `updates/9p.ko.cer`. Aggregate/image instantiate
+  but were NOT rebuilt on this base (~2.5 h aggregate; left for the next
+  full run).
+- NOTE: `make M=<dir> <name>.ko` single-module flow picked the wrong name
+  this round: `8250` is not a module name on 6.18.66 (mapper suggestions:
+  8255, 8390, ...) — the serial 8250 modules are `8250_pci`,
+  `8250_base`-shaped names changed between 6.18.58 and 6.18.66. Always
+  take names from the current map's `modules.json`, not from older notes.
