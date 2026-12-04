@@ -791,6 +791,23 @@ let
         mkdir -p "$buildRoot/$modDir"
         chmod -R u+w "$buildRoot/$modDir"
         cp -a "$modOut/self/." "$buildRoot/$modDir/"
+        # Modules whose object lists escape their dir (amdgpu:
+        # ../display/dmub/src/*.o) build those objects in the core build
+        # tree, outside modsrc - the unit cannot ship them, and its seeded
+        # composite .o/.mod pair records unit-sandbox-relative paths that
+        # make would trust, skipping the escaped-object compiles the
+        # composite link needs (6.18.60: ld.bfd cannot find
+        # ./../display/dmub/src/dmub_dcn32.o). Delete the seeded composite
+        # artifacts so `make` relinks the composite here from the seeded
+        # in-dir objects plus fresh compiles of the escaped objects.
+        # Builtin units have no composite; the -f test skips them.
+        modBase="''${modName#linux-module-}"
+        if [ -f "$modOut/self/$modBase.mod" ] && grep -qE "^/build/|\\.\\./" "$modOut/self/$modBase.mod"; then
+          rm -f "$buildRoot/$modDir/$modBase.o" \
+                "$buildRoot/$modDir/$modBase.mod" \
+                "$buildRoot/$modDir/.$modBase.o.cmd" \
+                "$buildRoot/$modDir/.$modBase.mod.cmd"
+        fi
       done < "$moduleManifest"
 
       chmod -R u+w "$buildRoot"
