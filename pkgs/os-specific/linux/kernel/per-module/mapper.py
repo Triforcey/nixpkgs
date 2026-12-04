@@ -480,18 +480,26 @@ class Mapper:
                         self.warnings.append(f"{where}: unresolvable include '{inc}'")
                         continue
                     incx = incx.strip('"')
-                    base = os.path.basename(incx)
-                    # Makefile.<suffix> fragments (Makefile.kvm, lib/vdso's
-                    # Makefile.include, ...) are real kbuild include
-                    # targets; dropping them silently lost their obj lists
-                    # (kvm died with "No rule to make target
-                    # '../../../virt/kvm/kvm_main.o'"). Infra fragments
-                    # (scripts/Makefile.compiler & co) define helper
-                    # "functions" referenced only WITH arguments, which
-                    # eval_ref treats as unresolvable regardless - splicing
-                    # them is inert.
-                    if (base in ("Makefile", "Kbuild") or base.endswith(".mk")
-                            or base.startswith("Makefile.")):
+                    # the expanded value may itself name SEVERAL files
+                    # (amdgpu: include $(AMD_DISPLAY_MAKEFILES) where the
+                    # variable holds a word list of display fragments) -
+                    # splice each one; treating the list as one path lost
+                    # their obj lists and left AMD_DISPLAY_FILES & co
+                    # unresolvable.
+                    for incx in incx.split():
+                        base = os.path.basename(incx)
+                        # Makefile.<suffix> fragments (Makefile.kvm, lib/vdso's
+                        # Makefile.include, ...) are real kbuild include
+                        # targets; dropping them silently lost their obj lists
+                        # (kvm died with "No rule to make target
+                        # '../../../virt/kvm/kvm_main.o'"). Infra fragments
+                        # (scripts/Makefile.compiler & co) define helper
+                        # "functions" referenced only WITH arguments, which
+                        # eval_ref treats as unresolvable regardless - splicing
+                        # them is inert.
+                        if not (base in ("Makefile", "Kbuild") or base.endswith(".mk")
+                                or base.startswith("Makefile.")):
+                            continue
                         incdir = os.path.dirname(incx)
                         if not incdir:
                             cands = [real]
