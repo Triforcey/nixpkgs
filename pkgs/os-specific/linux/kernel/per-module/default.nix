@@ -795,6 +795,34 @@ let
 
       chmod -R u+w "$buildRoot"
 
+      # Rewrite the seeded .cmd variable names to this tree's
+      # srctree-relative target paths. Units build out-of-tree style
+      # (M=), so their .cmd files key savedcmd_<bare target> (e.g.
+      # savedcmd_c_can_pci.o), while this tree's targets are
+      # srctree-relative (savedcmd_drivers/net/can/c_can/c_can_pci.o).
+      # Under KBUILD_NOCMDDEP=1 an undefined savedcmd_$@ IS the rebuild
+      # trigger, so without this rewrite make recompiles every M= module
+      # despite the seed. Builtin units record tree-relative names
+      # already: the suffix-keyed match below makes their rewrite a
+      # no-op. Keyed by each file's own location, so subdir objects and
+      # M=-relative keys normalize too. Only the variable names change:
+      # NOCMDDEP never compares command lines. deps_/source_ stay as
+      # recorded - cmd-check does not read them, and leaving them keyed
+      # bare keeps their unit-sandbox .d references from being included
+      # here (a missing header prereq in the pruned seed would otherwise
+      # abort make).
+      find "$buildRoot" -name '.*.cmd' -type f | while read -r cmdFile; do
+        cmdDir="''${cmdFile%/*}"
+        objName="''${cmdFile##*/}"
+        objName="''${objName#.}"
+        objName="''${objName%.cmd}"
+        relDir="''${cmdDir#"$buildRoot"/}"
+        [ "$relDir" = "$cmdDir" ] && continue
+        objRe="''${objName//./\\.}"
+        fullRe="''${relDir//./\\.}/''${objRe}"
+        sed -i -E "s|^(savedcmd_)([^ :]*\\/)?$objRe([ :=])|\1$fullRe\3|; s|^(cmd_)([^ :]*\\/)?$objRe([ :=])|\1$fullRe\3|" "$cmdFile"
+      done
+
       # Break store-dedup hardlinks (see the units' breakDedupLinks): the
       # seeded unit outputs can carry hardlinked identical files, and the
       # link/modpost steps rewrite files in place.
