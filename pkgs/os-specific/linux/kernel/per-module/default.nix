@@ -387,6 +387,13 @@ let
       # and the module's own applicable patches are applied in buildPhase.
       dontUnpack = true;
 
+      # The output is kernel object files (.o/.ko): relocatable ET_REL, not
+      # linked ELF. The generic fixup phase's RPATH shrinker rejects them
+      # with "patchelf: wrong ELF type" per file (log noise + tree walk)
+      # and has nothing useful to do here. Consumers re-link objects
+      # themselves in the tier drv.
+      dontFixup = true;
+
       outputs = [ "out" ];
 
       # The kernel's FULL nativeBuildInputs (not just moduleBuildDependencies):

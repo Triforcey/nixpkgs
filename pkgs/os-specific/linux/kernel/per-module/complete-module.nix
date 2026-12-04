@@ -48,6 +48,12 @@ stdenv.mkDerivation {
 
   dontUnpack = true;
 
+  # Output is signed, xz-compressed modules (updates/*.ko.xz + *.cer):
+  # no linked ELF for the generic fixup phase to touch (patchelf would
+  # only emit "wrong ELF type" noise), and modpost/sign/xz ran in
+  # buildPhase.
+  dontFixup = true;
+
   outputs = [ "out" ];
 
   nativeBuildInputs = kernel.moduleBuildDependencies ++ [ kmod xz ];
