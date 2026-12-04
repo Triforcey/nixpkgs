@@ -395,7 +395,16 @@ class Mapper:
         self.warnings = []
         self.visited = set()        # dirs already descended into by harvest
         self.processed = set()      # (dir, fname) files already parsed
-        self.global_env = {}
+        # Seed the global env with the y/m CONFIG symbols (auto.conf
+        # semantics: =n and unset symbols stay absent). The kernel's top
+        # Makefile gets $(CONFIG_*) from include/config/auto.conf - a
+        # build-tree file this source-only walk cannot read - and the
+        # harvest's recursion into every subdir runs BEFORE the root env
+        # is promoted, so the symbols must be present from construction
+        # or every fragment chain that expands $(CONFIG_X) inside -y
+        # variable assignments (amdgpu: AMD_DISPLAY_FILES & co) fails
+        # Unresolved and its objects silently vanish from the unit.
+        self.global_env = {k: v for k, v in cfg.items() if v in ("y", "m")}
         self.absent = set()
         self.modules = OrderedDict()  # key -> module dict
         self.module_order = []
@@ -420,12 +429,25 @@ class Mapper:
         self.processed.add(fkey)
         if splice_into is None:
             d = Dir(real)
-            d.env["SRCARCH"] = self.arch
+            # global defaults first, then the per-dir values: the root's
+            # env carries src=""/obj="", and updating after the per-dir
+            # assignments clobbered every subdir's $(src)/$(obj) with the
+            # root's - the amdgpu display fragments (resolved through
+            # $(src)/../display) then failed to splice and their objects
+            # silently vanished from the unit.
+            d.env.update(self.global_env)
+            # The kernel maps ARCH to SRCARCH (x86_64 -> x86, aarch64 ->
+            # arm64); the root Kbuild's obj-y += arch/$(SRCARCH)/ walk and
+            # every $(SRCARCH) path in the tree depend on the mapped value,
+            # not the raw uname-style arch name. With the raw name the
+            # arch/x86 subtree was never walked and all its units
+            # silently vanished from the map.
+            srcarch = {"x86_64": "x86", "i386": "x86", "aarch64": "arm64"}.get(self.arch, self.arch)
+            d.env["SRCARCH"] = srcarch
             d.env["ARCH"] = self.arch
             d.env["srctree"] = "."
             d.env["src"] = real
             d.env["obj"] = real
-            d.env.update(self.global_env)
         else:
             # make's `include` splices the fragment into the INCLUDING
             # makefile's instance: variables and *-y lists are shared with
@@ -473,54 +495,55 @@ class Mapper:
             # includes
             im = re.match(r"^(-?include)\s+(.*)$", line)
             if im:
-                for inc in im.group(2).split():
-                    try:
-                        incx = expand(inc, Ctx(self.cfg, d.env, self.unset, self.warnings, where, self.absent))
-                    except Unresolved:
-                        self.warnings.append(f"{where}: unresolvable include '{inc}'")
+                try:
+                    # expand the WHOLE argument before splitting: include
+                    # lines name files through $(addprefix ...) and
+                    # $(foreach ...) constructs whose $( ) contain spaces;
+                    # word-splitting before expansion shredded those into
+                    # unbalanced fragments (the top-level arch include, the
+                    # .cmd foreach) and left them unspliced.
+                    incx_all = expand(im.group(2), Ctx(self.cfg, d.env, self.unset, self.warnings, where, self.absent))
+                except Unresolved:
+                    self.warnings.append(f"{where}: unresolvable include '{im.group(2)}'")
+                    continue
+                # the expanded value is a word list - splice every file it
+                # names (amdgpu: five display fragments on one include
+                # line; the top level: the arch Makefile via addprefix).
+                for incx in incx_all.strip('"').split():
+                    base = os.path.basename(incx)
+                    # Makefile.<suffix> fragments (Makefile.kvm, lib/vdso's
+                    # Makefile.include, ...) are real kbuild include
+                    # targets; dropping them silently lost their obj lists
+                    # (kvm died with "No rule to make target
+                    # '../../../virt/kvm/kvm_main.o'"). Infra fragments
+                    # (scripts/Makefile.compiler & co) define helper
+                    # "functions" referenced only WITH arguments, which
+                    # eval_ref treats as unresolvable regardless - splicing
+                    # them is inert.
+                    if not (base in ("Makefile", "Kbuild") or base.endswith(".mk")
+                            or base.startswith("Makefile.")):
                         continue
-                    incx = incx.strip('"')
-                    # the expanded value may itself name SEVERAL files
-                    # (amdgpu: include $(AMD_DISPLAY_MAKEFILES) where the
-                    # variable holds a word list of display fragments) -
-                    # splice each one; treating the list as one path lost
-                    # their obj lists and left AMD_DISPLAY_FILES & co
-                    # unresolvable.
-                    for incx in incx.split():
-                        base = os.path.basename(incx)
-                        # Makefile.<suffix> fragments (Makefile.kvm, lib/vdso's
-                        # Makefile.include, ...) are real kbuild include
-                        # targets; dropping them silently lost their obj lists
-                        # (kvm died with "No rule to make target
-                        # '../../../virt/kvm/kvm_main.o'"). Infra fragments
-                        # (scripts/Makefile.compiler & co) define helper
-                        # "functions" referenced only WITH arguments, which
-                        # eval_ref treats as unresolvable regardless - splicing
-                        # them is inert.
-                        if not (base in ("Makefile", "Kbuild") or base.endswith(".mk")
-                                or base.startswith("Makefile.")):
-                            continue
-                        incdir = os.path.dirname(incx)
-                        if not incdir:
-                            cands = [real]
-                        elif incx.startswith("/"):
-                            cands = [incdir]
-                        else:
-                            # make resolves includes against the make
-                            # instance's cwd - the kernel root for every
-                            # kbuild sub-make. $(srctree)-relative
-                            # fragments (virt/kvm, lib/vdso) and
-                            # $(src)-relative ones (arch/arm/mach-s3c)
-                            # both occur; try the tree root first, then
-                            # the including dir.
-                            cands = [os.path.normpath(incdir),
-                                     os.path.normpath(os.path.join(real, incdir))]
-                        chosen = cands[0]
-                        for c in cands:
-                            if os.path.exists(os.path.join(self.srcdir, c, base)):
-                                chosen = c
-                                break
-                        self.process_file(chosen, base, splice_into=d)
+                    incdir = os.path.dirname(incx)
+                    if not incdir:
+                        cands = [real]
+                    elif incx.startswith("/"):
+                        cands = [incdir]
+                    else:
+                        # make resolves includes against the make
+                        # instance's cwd - the kernel root for every
+                        # kbuild sub-make. $(srctree)-relative
+                        # fragments (virt/kvm, lib/vdso) and
+                        # $(src)-relative ones (arch/arm/mach-s3c)
+                        # both occur; try the tree root first, then
+                        # the including dir.
+                        cands = [os.path.normpath(incdir),
+                                 os.path.normpath(os.path.join(real, incdir))]
+                    chosen = cands[0]
+                    for c in cands:
+                        if os.path.exists(os.path.join(self.srcdir, c, base)):
+                            chosen = c
+                            break
+                    self.process_file(chosen, base, splice_into=d)
                 continue
 
             # variable assignments (strip an optional leading `export`)
