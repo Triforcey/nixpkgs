@@ -700,6 +700,24 @@ let
         # units, the source copy for copy-case modules, modsrc otherwise.
         mkdir -p "$out/self"
         cp -a --reflink=auto "$selfSrc/." "$out/self/"
+        # Stage the unit's ../-escaping objects at their true objtree
+        # paths: they compile in the build tree outside modsrc (self/
+        # cannot carry them); the aggregate seeds objtree/ at the tree
+        # root where the composite link and make's $(obj)/../ spelling
+        # find them.
+        escapedObjects="${lib.concatStringsSep " " (m.escapedObjects or [])}"
+        if [ -n "$escapedObjects" ]; then
+          mkdir -p "$out/objtree"
+          for pair in $escapedObjects; do
+            norm="''${pair##*::}"
+            mkdir -p "$out/objtree/$(dirname "$norm")"
+            cp -a --reflink=auto "$NIX_BUILD_TOP/modsrc/$norm" "$out/objtree/$norm"
+            if [ -f "$NIX_BUILD_TOP/modsrc/$(dirname "$norm")/.$(basename "$norm").cmd" ]; then
+              cp -a "$NIX_BUILD_TOP/modsrc/$(dirname "$norm")/.$(basename "$norm").cmd" \
+                "$out/objtree/$(dirname "$norm")/"
+            fi
+          done
+        fi
         # NB: keep modules.order - Kbuild generates per-directory
         # modules.order files in-tree, so it is both correct for the
         # aggregate resume and required by the tier's MODORDER.
@@ -726,6 +744,7 @@ let
           echo "dir=${m.dir}"
           echo "objects=${lib.concatStringsSep " " m.objects}"
           echo "extraDirs=${lib.concatStringsSep " " extraDirs}"
+          echo "escapedObjects=${lib.concatStringsSep " " (m.escapedObjects or [])}"
         } > "$out/manifest.txt"
 
         runHook postInstall
@@ -777,6 +796,18 @@ let
       # this drv: the aggregate NEVER compiles a full tree - only the
       # documented build-tree-bound leftovers (kheaders and kin) plus the
       # modpost/link/sign steps.
+      # seedcp hardlinks the unit's read-only artifacts into the build
+      # tree when the store and build tree share a device (the usual
+      # case - near-instant seeding); otherwise reflink-copies. The
+      # seeds are consumed read-only: every in-place edit below is a
+      # temp+rename, and the link/modpost steps only read them.
+      seedcp() {
+        if [ "$(stat -c %d /nix/store)" = "$(stat -c %d "$buildRoot")" ]; then
+          cp -al "$@" || cp -a --reflink=auto "$@"
+        else
+          cp -a --reflink=auto "$@"
+        fi
+      }
       while IFS=$'\t' read -r modOut modDir modName; do
         [ -n "$modOut" ] || continue
         # cp -a preserves the store's r-x perms: an earlier unit can leave
@@ -787,10 +818,13 @@ let
         # the deepest existing ancestor before mkdir, then the target.
         d="$buildRoot/$modDir"
         until [ -d "$d" ]; do d="$(dirname "$d")"; done
-        chmod -R u+w "$d"
+        # dirs only: the seeded files are store hardlinks and must keep
+        # the store's read-only perms (the link/modpost steps only read
+        # them; every in-place edit below is a temp+rename)
+        find "$d" -type d -exec chmod u+w {} +
         mkdir -p "$buildRoot/$modDir"
-        chmod -R u+w "$buildRoot/$modDir"
-        cp -a "$modOut/self/." "$buildRoot/$modDir/"
+        find "$buildRoot/$modDir" -type d -exec chmod u+w {} +
+        seedcp "$modOut/self/." "$buildRoot/$modDir/"
         # Modules whose object lists escape their dir (amdgpu:
         # ../display/dmub/src/*.o) build those objects in the core build
         # tree, outside modsrc - the unit cannot ship them, and its seeded
@@ -808,9 +842,15 @@ let
                 "$buildRoot/$modDir/.$modBase.o.cmd" \
                 "$buildRoot/$modDir/.$modBase.mod.cmd"
         fi
+        # stage the unit's ../-escaping objects at their true objtree
+        # paths (the composite link and make's $(obj)/../ spelling find
+        # them at the tree root, not under the module dir)
+        if [ -d "$modOut/objtree" ]; then
+          seedcp "$modOut/objtree/." "$buildRoot/"
+        fi
       done < "$moduleManifest"
 
-      chmod -R u+w "$buildRoot"
+      find "$buildRoot" -type d -exec chmod u+w {} +
 
       # Rewrite the seeded .cmd variable names to this tree's
       # srctree-relative target paths. Units build out-of-tree style
@@ -840,18 +880,30 @@ let
         sed -i -E "s|^(savedcmd_)([^ :]*\\/)?$objRe([ :=])|\1$fullRe\3|; s|^(cmd_)([^ :]*\\/)?$objRe([ :=])|\1$fullRe\3|" "$cmdFile"
       done
 
-      # Break store-dedup hardlinks (see the units' breakDedupLinks): the
-      # seeded unit outputs can carry hardlinked identical files, and the
-      # link/modpost steps rewrite files in place.
-      breakDedupLinks() {
-        find "$1" -type f -links +1 -exec sh -c '
-          for f do
-            t=$(mktemp "$f.pmXXXXXX") || exit 1
-            cp -p --reflink=auto "$f" "$t" && chmod u+w "$t" \
-              && mv -f "$t" "$f" || { rm -f "$t"; exit 1; }
-          done' sh {} +
-      }
-      breakDedupLinks "$buildRoot"
+      # The escaped objects' .cmd keys: make's $@ for a $(obj)/../-spelled
+      # target keeps the ../ INSIDE the name (make does not normalize
+      # paths), so their seeded .cmd keys must spell
+      # savedcmd_<modDir>/<token>. The unit manifests carry the
+      # token::normalized pairs; rewrite each seeded escaped .cmd.
+      while IFS=$'\t' read -r modOut modDir modName; do
+        [ -n "$modOut" ] || continue
+        esc="$(awk -F= '$1 == "escapedObjects" {print substr($0, index($0, "=") + 1)}' "$modOut/manifest.txt" 2>/dev/null || true)"
+        [ -n "$esc" ] || continue
+        for pair in $esc; do
+          tok="''${pair%%::*}"
+          norm="''${pair##*::}"
+          cmdPath="$buildRoot/$norm"
+          cmdFile="''${cmdPath%/*}/.''${cmdPath##*/}.cmd"
+          [ -f "$cmdFile" ] || continue
+          sed -i "1s|^savedcmd_[^ :]*|savedcmd_$modDir/$tok|" "$cmdFile"
+        done
+      done < "$moduleManifest"
+
+      # NOTE: the seeds are store hardlinks consumed read-only (the
+      # link/modpost steps only read them; every in-place edit is a
+      # temp+rename), so no store-dedup break pass runs - it would copy
+      # every seeded file back to private storage and cancel the
+      # hardlink seeding entirely.
 
       export KBUILD_NOCMDDEP=1
     '';

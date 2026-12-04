@@ -1848,6 +1848,26 @@ class Mapper:
             self.warnings.append(
                 f"dropped build-tree-bound modules: {sorted(dropped)}")
 
+    def collect_escaped(self):
+        """Record ../-escaping object tokens as normalized token::norm
+        pairs (same shape as rootRelPairs). The unit's install stages the
+        built objects at their true objtree paths and the aggregate
+        rewrites their .cmd keys to the ../ spelling make's $@ uses,
+        which is what makes the aggregate link-only."""
+        for m in self.modules.values():
+            pairs = []
+            seen = set()
+            for tok in m.get("objects", []):
+                if not tok.startswith("../"):
+                    continue
+                norm = os.path.normpath(os.path.join(m["dir"], tok))
+                if norm in seen:
+                    continue
+                seen.add(norm)
+                pairs.append(f"{tok}::{norm}")
+            if pairs:
+                m["escapedObjects"] = pairs
+
     def run(self, patches=None):
         self.process_file("", "Makefile")
         if os.path.exists(os.path.join(self.srcdir, "Kbuild")):
@@ -1870,6 +1890,7 @@ class Mapper:
         self.scan_exports_and_deps()
         self.prune_cycles()
         self.drop_build_tree_bound_modules()
+        self.collect_escaped()
 
 
 def run_parallel(func, items, chunksize):
