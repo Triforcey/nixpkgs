@@ -706,15 +706,28 @@ let
         # root where the composite link and make's $(obj)/../ spelling
         # find them.
         escapedObjects="${lib.concatStringsSep " " (m.escapedObjects or [])}"
+        # builtin units build in-tree: their artifacts (escaped objects
+        # included) land in the core build tree; M= units write under
+        # modsrc. Stage from the tree the unit's make actually wrote to,
+        # and tolerate a missing artifact: the aggregate's make
+        # gap-compiles any escaped object the unit could not produce.
+        objSrcRoot="$NIX_BUILD_TOP/modsrc"
+        ${lib.optionalString (m.builtin or false) ''
+          objSrcRoot="$NIX_BUILD_TOP/build"
+        ''}
         if [ -n "$escapedObjects" ]; then
           mkdir -p "$out/objtree"
           for pair in $escapedObjects; do
             norm="''${pair##*::}"
             mkdir -p "$out/objtree/$(dirname "$norm")"
-            cp -a --reflink=auto "$NIX_BUILD_TOP/modsrc/$norm" "$out/objtree/$norm"
-            if [ -f "$NIX_BUILD_TOP/modsrc/$(dirname "$norm")/.$(basename "$norm").cmd" ]; then
-              cp -a "$NIX_BUILD_TOP/modsrc/$(dirname "$norm")/.$(basename "$norm").cmd" \
-                "$out/objtree/$(dirname "$norm")/"
+            if [ -f "$objSrcRoot/$norm" ]; then
+              cp -a --reflink=auto "$objSrcRoot/$norm" "$out/objtree/$norm"
+              cmdFile="$objSrcRoot/$(dirname "$norm")/.$(basename "$norm").cmd"
+              if [ -f "$cmdFile" ]; then
+                cp -a "$cmdFile" "$out/objtree/$(dirname "$norm")/"
+              fi
+            else
+              echo "per-module: escaped object $norm not produced by this unit; the aggregate will gap-compile it" >&2
             fi
           done
         fi
