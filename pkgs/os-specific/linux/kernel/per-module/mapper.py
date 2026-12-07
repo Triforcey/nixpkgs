@@ -1143,8 +1143,14 @@ class Mapper:
                                     seen_dirs.add(pdir)
                                 continue
                             if kind == "src":
+                                # subdir-ccflags-y is exported: each
+                                # descendant's sub-make expands $(src) in ITS
+                                # OWN context (sound/hda's -I$(src)/../../common
+                                # resolves to sound/hda/common for the
+                                # side-codecs unit), so expand against the
+                                # unit's dir, not the ancestor's.
                                 rdir = os.path.normpath(
-                                    os.path.join(anc, rest) if rest else anc)
+                                    os.path.join(base, rest))
                                 if (rdir != base and rdir not in seen_dirs
                                         and os.path.isdir(
                                             os.path.join(self.srcdir, rdir))):
@@ -1326,14 +1332,18 @@ class Mapper:
                                     else:
                                         # the root doubles as the sandbox
                                         # -I entry: -I<dir> + <inc> hits
-                                        # the copied file.
+                                        # the copied file. Keep the
+                                        # explicit -I for EVERY resolved
+                                        # root: srctree roots are dead in
+                                        # the sandbox (-I$(srctree)/x
+                                        # points at the pruned tree), and
+                                        # the makefile's own -I$(src)
+                                        # flags cannot be relied on for
+                                        # staged dirs either (snd-hda:
+                                        # subdir-ccflags-y -I$(src)/../..
+                                        # resolves into the pruned tree).
                                         td = c
-                                        if c in candidates:
-                                            # srctree -I roots are dead in
-                                            # the sandbox (-I$(srctree)/x
-                                            # points at the pruned tree);
-                                            # keep the explicit -I.
-                                            flag_dirs.add(td)
+                                        flag_dirs.add(td)
                                     if td and td not in seen_dirs:
                                         seen_dirs.add(td)
                                     if td == base:
