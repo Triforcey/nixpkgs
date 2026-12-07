@@ -631,7 +631,12 @@ let
                 # runs without it.
                 echo "per-module: extraDir $d absent from unpatched source; skipping" >&2
               fi
-            done <<< "$copyExtra"
+            # NOTE: interpolate the list here - "$copyExtra" reads an
+            # undefined SHELL variable (the Nix let-binding never reaches
+            # the shell), and the staging loop silently no-ops: every
+            # extraDir goes unstaged and units fail on their bare-name
+            # includes (snd-hda: hda_local.h).
+            done <<< "${copyExtra}"
             chmod -R u+w modsrc
             ${breakDedupLinks}
             breakDedupLinks "$PWD/modsrc"
