@@ -471,20 +471,12 @@ let
 
       buildPhase =
         let
-          copyExtra = lib.concatStringsSep "\n" (
-            map (d: ''
-              if [ -d "$moduleSource/${d}" ]; then
-                mkdir -p "modsrc/${d}"
-                cp -a --reflink=auto "$moduleSource/${d}/." "modsrc/${d}/"
-                chmod -R u+w "modsrc/${d}"
-              else
-                # Over-approximated include root the unpatched tree does not
-                # have (e.g. a dir a patch creates): the unit is copyTree in
-                # that case, so the scratch fallback never runs without it.
-                echo "per-module: extraDir ${d} absent from unpatched source; skipping" >&2
-              fi
-            '') extraDirs
-          );
+          # newline-separated dir list; the buildPhase loops over it at
+          # build time. Unrolling one guarded block per dir into the
+          # script text pushed the buildPhase env var past the kernel's
+          # 128KB MAX_ARG_STRLEN (amdgpu: 259 dirs -> E2BIG on the bash
+          # exec).
+          copyExtra = lib.concatStringsSep "\n" extraDirs;
           # The module's own Makefile flags like -I$(srctree)/x keep naming
           # srctree (the pruned dev tree) during the M= build; the
           # mapper-detected dirs are copied into modsrc, and these KCFLAGS
@@ -626,7 +618,20 @@ let
             # copies can overwrite and the build can write its artifacts.
             cp -a --reflink=auto "$moduleSource/${m.dir}/." "modsrc/${m.dir}/"
             chmod -R u+w modsrc
-            ${copyExtra}
+            while IFS= read -r d; do
+              [ -n "$d" ] || continue
+              if [ -d "$moduleSource/$d" ]; then
+                mkdir -p "modsrc/$d"
+                cp -a --reflink=auto "$moduleSource/$d/." "modsrc/$d/"
+                chmod -R u+w "modsrc/$d"
+              else
+                # Over-approximated include root the unpatched tree does
+                # not have (e.g. a dir a patch creates): the unit is
+                # copyTree in that case, so the scratch fallback never
+                # runs without it.
+                echo "per-module: extraDir $d absent from unpatched source; skipping" >&2
+              fi
+            done <<< "$copyExtra"
             chmod -R u+w modsrc
             ${breakDedupLinks}
             breakDedupLinks "$PWD/modsrc"
@@ -689,6 +694,13 @@ let
           runHook postBuild
         '';
 
+      # the manifest's big fields as plain env vars: interpolating them
+      # into the install script text pushed that env var past the
+      # kernel's 128KB MAX_ARG_STRLEN (amdgpu: ~97KB of manifest data ->
+      # E2BIG on the bash exec). Each stays well under the limit alone.
+      objectsStr = lib.concatStringsSep " " m.objects;
+      escapedObjectsStr = lib.concatStringsSep " " (m.escapedObjects or []);
+
       installPhase = ''
         runHook preInstall
 
@@ -705,7 +717,7 @@ let
         # cannot carry them); the aggregate seeds objtree/ at the tree
         # root where the composite link and make's $(obj)/../ spelling
         # find them.
-        escapedObjects="${lib.concatStringsSep " " (m.escapedObjects or [])}"
+        escapedObjects="$escapedObjectsStr"
         # builtin units build in-tree: their artifacts (escaped objects
         # included) land in the core build tree; M= units write under
         # modsrc. Stage from the tree the unit's make actually wrote to,
@@ -755,9 +767,9 @@ let
         {
           echo "name=${m.name}"
           echo "dir=${m.dir}"
-          echo "objects=${lib.concatStringsSep " " m.objects}"
+          echo "objects=$objectsStr"
           echo "extraDirs=${lib.concatStringsSep " " extraDirs}"
-          echo "escapedObjects=${lib.concatStringsSep " " (m.escapedObjects or [])}"
+          echo "escapedObjects=$escapedObjectsStr"
         } > "$out/manifest.txt"
 
         runHook postInstall
