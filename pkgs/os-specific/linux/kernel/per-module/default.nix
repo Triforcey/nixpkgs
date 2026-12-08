@@ -488,8 +488,7 @@ let
           # on undefined struct xe_device).
           extraIncludeFlags = lib.concatMapStringsSep " " (
             d: "-I$PWD/modsrc/${d}"
-          ) (if extraIncDirList != extraDirs && extraIncDirList != [ ]
-            then extraIncDirList else extraDirs);
+          ) extraIncDirList;
           # Writable private trees for copy-case units: reflink copies of
           # the prepared build (objtree) and source (srctree) trees, with
           # the build tree's outputmakefile shim repointed at the copy.
