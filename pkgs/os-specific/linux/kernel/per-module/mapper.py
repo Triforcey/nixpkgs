@@ -822,6 +822,40 @@ class Mapper:
         }
         self.module_order.append(key)
 
+    def header_index(self):
+        """Map every header file name to the dirs containing it (built
+        lazily, once per map run). Used to decide whether an explicit -I
+        for a resolved include root is safe: for a name that exists in
+        several dirs (xe: i915_irq.h in both i915/ and
+        xe/compat-i915-headers/) an explicit -I emitted into KCFLAGS
+        comes BEFORE the module's own ccflags and would shadow the
+        makefile's intended resolution."""
+        idx = getattr(self, "_hdr_index", None)
+        if idx is None:
+            idx = {}
+            for root, dirs, files in os.walk(self.srcdir):
+                for fn in files:
+                    if fn.endswith(".h"):
+                        idx.setdefault(fn, []).append(root)
+            self._hdr_index = idx
+        return idx
+
+    def _dir_shadows_staged(self, d, staged):
+        """True if any header in dir d (srcdir-relative) also exists in
+        another dir of `staged`. Index-backed; walks d once. The index
+        stores absolute roots: absolute-ify the staged set to match."""
+        others = {os.path.join(self.srcdir, s) for s in staged if s != d}
+        if not others:
+            return False
+        hd = os.path.join(self.srcdir, d)
+        for root, dirs, files in os.walk(hd):
+            for fn in files:
+                if fn.endswith(".h"):
+                    for other in self.header_index().get(fn, []):
+                        if other in others:
+                            return True
+        return False
+
     def resolve_sources(self):
         for m in self.modules.values():
             srcs = []
@@ -1158,7 +1192,16 @@ class Mapper:
                                         and os.path.isdir(
                                             os.path.join(self.srcdir, rdir))):
                                     seen_dirs.add(rdir)
-                                    flag_dirs.add(rdir)
+                                    # the -I lands in KCFLAGS BEFORE the
+                                    # module's own ccflags: same shadowing
+                                    # rule as the resolved include roots -
+                                    # skip when this dir shares header
+                                    # names with another staged dir (xe:
+                                    # an ancestor -I for i915/ shadowed the
+                                    # compat-i915-headers shim).
+                                    if not self._dir_shadows_staged(
+                                            rdir, seen_dirs):
+                                        flag_dirs.add(rdir)
                             else:
                                 cdir = os.path.normpath(rest.rstrip("/\\"))
                                 if (cdir and cdir not in candidates
@@ -1347,7 +1390,16 @@ class Mapper:
                                         # subdir-ccflags-y -I$(src)/../..
                                         # resolves into the pruned tree).
                                         td = c
-                                        flag_dirs.add(td)
+                                        # NO explicit -I here: this root was
+                                        # reached through the makefile's own
+                                        # -I$(src) flags (which expand
+                                        # modsrc-relative in M= builds), and
+                                        # an -I emitted into KCFLAGS comes
+                                        # BEFORE those, shadowing the
+                                        # intended resolution (xe: -I
+                                        # i915/display shadowed the
+                                        # compat-i915-headers shim ->
+                                        # undefined struct xe_device).
                                     if td and td not in seen_dirs:
                                         seen_dirs.add(td)
                                     if td == base:
