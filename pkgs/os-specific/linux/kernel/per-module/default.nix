@@ -353,19 +353,17 @@ let
       extraDirs = lib.unique (
         (m.extraDirs or [ ]) ++ extraSourceDirs.${m.name} or [ ]
       );
-      # Dirs needing an explicit -Imodsrc/<dir> (mapper extraFlagDirs:
-      # srctree candidates and trace dirs). Everything else in extraDirs
-      # resolves at build time via the makefile's own -I\$(src)/x flags
-      # (which evaluate to modsrc paths) or via the copies at in-tree
-      # paths, and an extra -I would diverge from the real build's search
-      # order (xe: -Imodsrc/i915 shadowed the compat-i915-headers shim).
-      # Glue-added dirs keep their -I. extraIncDirs is emitted into the
-      # drv env ONLY when it differs from extraDirs, so units whose
-      # classification is all-or-nothing keep their drv hashes.
-      extraIncDirList = lib.unique (
-        (m.extraFlagDirs or [ ])
-        ++ lib.subtractLists (m.extraDirs or [ ]) extraDirs
-      );
+      # Dirs needing an explicit -Imodsrc/<dir>: ONLY the mapper's
+      # extraFlagDirs (srctree candidates and trace dirs). Everything
+      # else in extraDirs - including dirs contributed via
+      # extraSourceDirs - resolves at build time through the makefiles'
+      # own -I\$(src)/x flags, which evaluate to modsrc paths in M=
+      # builds. An -I emitted into KCFLAGS comes BEFORE those flags and
+      # shadows the intended resolution (xe: -Imodsrc/i915/display
+      # shadowed the compat-i915-headers shim, so display/ext/
+      # i915_irq.c resolved the real i915's headers and died on
+      # undefined struct xe_device).
+      extraIncDirList = lib.unique (m.extraFlagDirs or [ ]);
       quotedFlags = lib.concatMapStringsSep " " lib.escapeShellArg moduleMakeFlags;
       # make target for the stage-1 object build. For composite modules
       # (and single objects named <name>.o at the dir root) the kbuild
