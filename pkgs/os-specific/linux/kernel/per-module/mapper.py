@@ -1143,18 +1143,22 @@ class Mapper:
                                     seen_dirs.add(pdir)
                                 continue
                             if kind == "src":
-                                # subdir-ccflags-y is exported: each
-                                # descendant's sub-make expands $(src) in ITS
-                                # OWN context (sound/hda's -I$(src)/../../common
-                                # resolves to sound/hda/common for the
-                                # side-codecs unit), so expand against the
-                                # unit's dir, not the ancestor's.
+                                # subdir-ccflags-y is exported: the value
+                                # is written expanded (in the DEFINING
+                                # Makefile's context) into each sub-make's
+                                # env, so $(src) here is the ancestor's own
+                                # dir (gpib: -I$(src)/include ->
+                                # drivers/gpib/include). The ancestor's
+                                # Makefile is not part of the M= staging, so
+                                # the make's own flags lack this -I: keep it
+                                # explicit for the copy AND the compiler.
                                 rdir = os.path.normpath(
-                                    os.path.join(base, rest))
+                                    os.path.join(anc, rest) if rest else anc)
                                 if (rdir != base and rdir not in seen_dirs
                                         and os.path.isdir(
                                             os.path.join(self.srcdir, rdir))):
                                     seen_dirs.add(rdir)
+                                    flag_dirs.add(rdir)
                             else:
                                 cdir = os.path.normpath(rest.rstrip("/\\"))
                                 if (cdir and cdir not in candidates
