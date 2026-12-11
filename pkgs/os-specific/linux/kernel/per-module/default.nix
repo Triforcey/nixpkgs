@@ -283,6 +283,16 @@ let
       # would shadow the src attribute (env var) and break unpacking.
       # NB2: the source unpacks straight into dev/lib/modules/<ver>/source
       # (build.nix preUnpack/postUnpack), so it is complete at preInstall.
+      # The stdenv's patchShebangsAuto rewrote the source tree's script
+      # shebangs to THIS drv's sandbox bash during the core build; that
+      # absolute store path is in no unit drv closure, so units whose
+      # single-target flow runs the kbuild `prepare` target (constituent
+      # .o targets: usb8xxx's if_usb.o) die with Error 127 when prepare's
+      # recipe execs $(srctree)/scripts/pahole-version.sh. Re-point shell
+      # script shebangs at /bin/sh - the stock shebang every unit sandbox
+      # carries via its stdenv - restoring what the kernel shipped.
+      find "$dev/lib/modules/${modDirVersion}/source" -type f -name '*.sh' \
+        -exec sed -i 's|^#!/nix/store/[^ ]*/bin/\(ba\)\?sh$|#!/bin/sh|' {} +
       mkdir -p "${placeholder "source"}"
       cp -a --reflink=auto "$dev/lib/modules/${modDirVersion}/source/." "${placeholder "source"}/"
     '';
