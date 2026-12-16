@@ -833,17 +833,23 @@ let
       # this drv: the aggregate NEVER compiles a full tree - only the
       # documented build-tree-bound leftovers (kheaders and kin) plus the
       # modpost/link/sign steps.
-      # seedcp hardlinks the unit's read-only artifacts into the build
-      # tree when the store and build tree share a device (the usual
-      # case - near-instant seeding); otherwise reflink-copies. The
-      # seeds are consumed read-only: every in-place edit below is a
+      # seedcp copies the unit's read-only artifacts into the build
+      # tree. The obvious optimization - hardlinking when /nix/store and
+      # the build tree share a device - does not survive the sandbox:
+      # bind mounts share st_dev while being separate MOUNTS, and
+      # link() refuses cross-mount hardlinks (EXDEV) even when the
+      # device numbers match. Observed on the first aggregate seeding
+      # run: every cp -al file failed EXDEV, and the cp -a fallback
+      # then hit EPERM overwriting the previous unit's read-only seeded
+      # files in the same directory. Reflink-copy unconditionally:
+      # FICLONE stays near-instant on the shared filesystem, -a
+      # preserves the store's read-only perms for the read-only-seed
+      # design, and -f lets a later unit replace an earlier unit's
+      # read-only seed (the dirs are chmod'd u+w around each call).
+      # The seeds are consumed read-only: every in-place edit below is a
       # temp+rename, and the link/modpost steps only read them.
       seedcp() {
-        if [ "$(stat -c %d /nix/store)" = "$(stat -c %d "$buildRoot")" ]; then
-          cp -al "$@" || cp -a --reflink=auto "$@"
-        else
-          cp -a --reflink=auto "$@"
-        fi
+        cp -a --reflink=auto -f "$@"
       }
       while IFS=$'\t' read -r modOut modDir modName; do
         [ -n "$modOut" ] || continue
